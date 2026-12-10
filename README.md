@@ -65,5 +65,21 @@ comparador_sucesion/
     ├── pdf_banco.py             # PDF de banco → tabla
     ├── ps3_micro.py             # JWIN → PS3 (MICROENV)
     ├── plan_cuentas_microenv.json
-    └── ventas_tango.py          # ventas por actividad (Tango)
+    ├── ventas_tango.py          # ventas por actividad (Tango)
+    └── balance_rt54/            # Balance RT 54: motor, ajustes de cierre, Excel, Supabase
+```
+
+## Balance RT 54
+
+Sección "📑 Balance RT 54": arma los estados contables (RT 54 + RT 6) a partir de los
+exports de JWin (Bal-Jwin y Ajxinfldelej). Las fichas y los mapeos de cada sociedad se
+guardan en Supabase: correr una vez `sql/balance_rt54_setup.sql` en el SQL Editor. Si las
+tablas no existen, la sección funciona igual bajando y subiendo el mapeo como archivo.
+
+Tests (los que usan datos de Oregui buscan la carpeta "Armado de balance tipo" dentro o al
+lado del repo, o en `BALANCE_RT54_DATOS`; si no está, se saltean):
+
+```
+pip install -r requirements-dev.txt
+python -m pytest tests
 ```

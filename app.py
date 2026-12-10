@@ -3499,6 +3499,591 @@ def seccion_tareas():
 
 
 # --------------------------------------------------------------------------- #
+# Balance RT 54 (motor en src/balance_rt54/)
+# --------------------------------------------------------------------------- #
+
+_BRT_TAMANOS = ["pequeña", "mediana"]
+
+
+@st.cache_data(show_spinner=False)
+def _brt_leer_jwin(datos: bytes):
+    from src.balance_rt54 import motor as BM
+    return BM.leer_export_jwin(datos)
+
+
+def _brt_fmt(v) -> str:
+    return formato_ar(v) if v is not None else ""
+
+
+def _brt_selector_cuenta(etiqueta, cuentas, key, patron=None, prefijo=None):
+    """Desplegable de cuentas 'código — detalle', con una sugerida por nombre o prefijo."""
+    import re as _re
+    codigos = [0] + list(cuentas["cuenta"])
+    nombres = dict(zip(cuentas["cuenta"], cuentas["detalle"]))
+    idx = 0
+    for i, (c, d) in enumerate(zip(cuentas["cuenta"], cuentas["detalle"]), 1):
+        if (prefijo is None or str(c).startswith(prefijo)) and (patron is None or _re.search(patron, str(d), _re.I)):
+            idx = i
+            break
+    return st.selectbox(etiqueta, codigos, index=idx, key=key,
+                        format_func=lambda c: "(elegir)" if c == 0 else f"{c} — {nombres.get(c, '')}")
+
+
+def _brt_mostrar_asiento(df, key):
+    if df is None or df.empty:
+        st.caption("No hay asiento que generar.")
+        return False
+    st.dataframe(df, hide_index=True, use_container_width=True,
+                 column_config={"debe": st.column_config.NumberColumn(format="%.2f"),
+                                "haber": st.column_config.NumberColumn(format="%.2f")})
+    return st.checkbox("Incluir este asiento en el balance", value=True, key=key)
+
+
+def _brt_paso_sociedad(BDB, db_ok):
+    """Paso 1: elegir o crear la sociedad y completar su ficha. Devuelve (ficha, sociedad_id, fila_db)."""
+    import json
+    from datetime import date
+
+    fila_db, sid = None, None
+    if db_ok:
+        try:
+            socs = BDB.listar_sociedades()
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"No se pudieron leer las sociedades: {exc}")
+            socs = []
+        opciones = [None] + [s["id"] for s in socs]
+        por_id = {s["id"]: s for s in socs}
+        sid = st.selectbox("Sociedad", opciones, key="brt_soc",
+                           format_func=lambda i: "➕ Nueva sociedad" if i is None
+                           else f"{por_id[i]['razon_social']} ({por_id[i].get('cuit') or 's/CUIT'})")
+        fila_db = por_id.get(sid)
+        base = BDB.ficha_desde_fila(fila_db) if fila_db else {}
+    else:
+        sub = st.file_uploader("Ficha de la sociedad guardada (JSON, opcional)", type=["json"], key="brt_ficha_json")
+        base = {}
+        if sub is not None:
+            try:
+                base = json.loads(sub.getvalue().decode("utf-8"))
+            except Exception:  # noqa: BLE001
+                st.error("El archivo no es una ficha válida.")
+    k = f"_{sid or 'nueva'}"
+    c1, c2 = st.columns(2)
+    with c1:
+        razon = st.text_input("Razón social *", base.get("razon_social", ""), key="brt_razon" + k)
+        cuit = st.text_input("CUIT", base.get("cuit", ""), key="brt_cuit" + k)
+        domicilio = st.text_input("Domicilio legal", base.get("domicilio", ""), key="brt_dom" + k)
+        actividad = st.text_input("Actividad principal", base.get("actividad", ""), key="brt_act" + k)
+        inscripcion = st.text_input("Inscripción DPPJ / Registro Público", base.get("inscripcion", ""), key="brt_insc" + k)
+        vencimiento = st.text_input("Vencimiento del contrato social", base.get("vencimiento", ""), key="brt_venc" + k)
+    with c2:
+        fecha_cierre = st.text_input("Fecha de cierre (dd/mm)", base.get("fecha_cierre", "31/12"), key="brt_fc" + k)
+        capital = st.text_input("Capital suscripto e integrado", base.get("capital", ""), key="brt_cap" + k)
+        tam = base.get("tamano") if base.get("tamano") in _BRT_TAMANOS else "pequeña"
+        tamano = st.radio("Tamaño (Interpretación 18)", _BRT_TAMANOS, index=_BRT_TAMANOS.index(tam),
+                          horizontal=True, key="brt_tam" + k)
+        cargo = st.text_input("Cargo de quien firma", base.get("cargo_firmante", "Socio Gerente"), key="brt_cargo" + k)
+        dispensa = st.checkbox("Usa la dispensa de la Res. JG FACPCE 660/26 (primera aplicación)",
+                               bool(base.get("dispensa_jg660")), key="brt_disp" + k)
+
+    # ejercicio a preparar: el último cierre ya pasado según dd/mm
+    hoy = date.today()
+    try:
+        d, m = [int(x) for x in fecha_cierre.split("/")[:2]]
+        cierre_def = date(hoy.year, m, d)
+        if cierre_def > hoy:
+            cierre_def = date(hoy.year - 1, m, d)
+    except Exception:  # noqa: BLE001
+        cierre_def = date(hoy.year - 1, 12, 31)
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        cierre = st.date_input("Cierre del ejercicio", cierre_def, format="DD/MM/YYYY", key="brt_cierre" + k)
+    with c2:
+        ejercicio_n = st.text_input("Ejercicio N°", base.get("ejercicio_n", ""), key="brt_ejn" + k)
+    with c3:
+        informe = st.text_input("Fecha del informe del auditor", "", key="brt_inf" + k)
+    hechos = st.text_area("Hechos posteriores (vacío = texto estándar)", base.get("hechos_posteriores", ""),
+                          key="brt_hp" + k, height=70)
+    try:
+        inicio = cierre.replace(year=cierre.year - 1) + pd.Timedelta(days=1)
+        cierre_ant = cierre.replace(year=cierre.year - 1)
+    except ValueError:  # 29/02
+        inicio = cierre.replace(year=cierre.year - 1, day=28) + pd.Timedelta(days=1)
+        cierre_ant = cierre.replace(year=cierre.year - 1, day=28)
+    ficha = {"razon_social": razon.strip(), "cuit": cuit.strip(), "domicilio": domicilio, "actividad": actividad,
+             "inscripcion": inscripcion, "vencimiento": vencimiento, "fecha_cierre": fecha_cierre,
+             "capital": capital, "tamano": tamano, "cargo_firmante": cargo, "dispensa_jg660": dispensa,
+             "ejercicio_n": ejercicio_n, "hechos_posteriores": hechos}
+    extra = {"cierre": cierre.strftime("%d/%m/%Y"), "inicio": inicio.strftime("%d/%m/%Y"),
+             "cierre_anterior": cierre_ant.strftime("%d/%m/%Y"), "informe": informe}
+
+    c1, c2 = st.columns(2)
+    with c1:
+        if db_ok and st.button("💾 Guardar ficha", key="brt_guardar_ficha", disabled=not razon.strip()):
+            try:
+                fila_db = BDB.guardar_sociedad(ficha, sid)
+                st.success("Ficha guardada.")
+                if sid is None:
+                    st.rerun()
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"No se pudo guardar: {exc}")
+    with c2:
+        st.download_button("⬇️ Bajar ficha (JSON)", json.dumps(ficha, ensure_ascii=False, indent=1).encode("utf-8"),
+                           file_name=f"ficha {razon.strip() or 'sociedad'}.json", mime="application/json",
+                           key="brt_bajar_ficha")
+    return {**ficha, **extra}, (fila_db or {}).get("id"), fila_db
+
+
+def _brt_paso_mapeo(BM, BDB, db_ok, sid, cuentas, saldos):
+    """Paso 3: revisar el mapeo. Devuelve el mapeo vigente (DataFrame) o None."""
+    rubros = BM.cargar_rubros()
+    codigos = list(rubros["codigo"]) + ["SIN_MAPEAR"]
+
+    guardado, origen = None, ""
+    if db_ok and sid:
+        try:
+            guardado = BDB.obtener_mapeo(sid)
+            origen = "Supabase" if guardado is not None else ""
+        except Exception as exc:  # noqa: BLE001
+            st.warning(f"No se pudo leer el mapeo guardado: {exc}")
+    sub = st.file_uploader("Subir mapeo guardado (CSV)" + (" — reemplaza al de Supabase" if db_ok and sid else ""),
+                           type=["csv"], key="brt_mapeo_csv")
+    if sub is not None:
+        try:
+            guardado = BM.cargar_mapeo(io.BytesIO(sub.getvalue()))
+            origen = "archivo"
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"No se pudo leer el mapeo: {exc}")
+
+    tabla = BM.completar_mapeo(cuentas, guardado)
+    saldo = dict(zip(saldos["cuenta"], saldos["ajustado"]))
+    tabla["saldo"] = [saldo.get(d, 0.0) if d == h else None for d, h in zip(tabla["desde"], tabla["hasta"])]
+    tabla["revisar"] = [
+        "🟡 por defecto" if bool(pd_) else ("🟡 nueva con saldo" if nueva and abs(s or 0) > 1 else "")
+        for pd_, nueva, s in zip(tabla["por_defecto"].fillna(False), tabla["nueva"].fillna(False), tabla["saldo"])
+    ]
+    n_nuevas = int(tabla["nueva"].sum())
+    if guardado is not None:
+        st.success(f"Mapeo cargado desde {origen}: {len(guardado)} filas. Cuentas nuevas a revisar: {n_nuevas}.")
+    else:
+        st.info("Primera vez: la app propone el rubro de cada cuenta por su nombre. Revisá sobre todo las "
+                "marcadas 🟡 (regla por defecto o con saldo).")
+    ver_todo = st.toggle("Ver todo el mapeo (no solo las cuentas nuevas)", value=guardado is None, key="brt_ver_todo")
+    vista = tabla if ver_todo or guardado is None else tabla[tabla["nueva"]]
+    vista = vista.sort_values(["revisar", "desde"], ascending=[False, True]).reset_index(drop=True)
+    cols = ["revisar", "desde", "hasta", "detalle", "saldo", "rubro", "rubro_si_contrario", "funcion", "nombre_nota"]
+    editado = st.data_editor(
+        vista[cols], key=f"brt_editor_{sid}_{origen}_{ver_todo}", hide_index=True, use_container_width=True,
+        num_rows="dynamic" if ver_todo else "fixed",
+        column_config={
+            "revisar": st.column_config.TextColumn("Revisar", disabled=True),
+            "desde": st.column_config.NumberColumn("Desde", format="%d"),
+            "hasta": st.column_config.NumberColumn("Hasta", format="%d"),
+            "detalle": st.column_config.TextColumn("Cuenta (JWin)", disabled=True),
+            "saldo": st.column_config.NumberColumn("Saldo ajustado", format="%.2f", disabled=True),
+            "rubro": st.column_config.SelectboxColumn("Rubro", options=codigos, required=True),
+            "rubro_si_contrario": st.column_config.SelectboxColumn("Rubro si saldo contrario", options=[""] + codigos),
+            "funcion": st.column_config.SelectboxColumn("Función", options=BM.FUNCIONES),
+            "nombre_nota": st.column_config.TextColumn("Nombre en notas (vacío = el de JWin)"),
+        },
+    )
+    with st.expander("Rubros disponibles"):
+        st.dataframe(rubros[["codigo", "rubro", "grupo"]], hide_index=True, use_container_width=True)
+
+    if ver_todo or guardado is None:
+        mapeo = editado.drop(columns=["revisar", "saldo"])
+    else:
+        mapeo = pd.concat([tabla[~tabla["nueva"]][BM.COLUMNAS_MAPEO], editado.drop(columns=["revisar", "saldo"])],
+                          ignore_index=True)
+    mapeo = BM.preparar_mapeo(mapeo)[BM.COLUMNAS_MAPEO]
+
+    c1, c2 = st.columns(2)
+    with c1:
+        if db_ok and sid:
+            if st.button("✅ Confirmar y guardar mapeo", key="brt_guardar_mapeo", type="primary"):
+                try:
+                    BDB.guardar_mapeo(sid, mapeo)
+                    st.success("Mapeo guardado. El año que viene se carga solo.")
+                except Exception as exc:  # noqa: BLE001
+                    st.error(f"No se pudo guardar: {exc}")
+        elif db_ok:
+            st.caption("Guardá la ficha de la sociedad (paso 1) para poder guardar el mapeo en Supabase.")
+    with c2:
+        st.download_button("⬇️ Bajar mapeo (CSV)", BM.mapeo_a_csv(mapeo), key="brt_bajar_mapeo",
+                           file_name="mapeo.csv", mime="text/csv")
+    return mapeo
+
+
+def _brt_paso_ajustes(BM, BA, BDB, db_ok, sid, fila_db, ctx):
+    """Paso 4: ajustes de cierre. Devuelve dict con asientos y datos para notas/anexos, o None si
+    los asientos no balancean."""
+    cuentas, hist, ajuste, mapeo, ficha = ctx["cuentas"], ctx["hist"], ctx["ajuste"], ctx["mapeo"], ctx["ficha"]
+    imput = hist[hist["imputable"]][["cuenta", "detalle"]]
+    asientos, extra = [], {"cuadro_bu": None, "moneda_extranjera": None, "impuesto": None}
+
+    # balance preliminar sin ajustes de cierre (para saldos de referencia)
+    pre = BM.armar(ficha["razon_social"] or "Sociedad", ficha["cierre"], hist, ajuste, None, mapeo)
+    pc = pre.cuentas
+
+    # --- asientos libres (también se puede subir un CSV con cuenta, detalle, debe, haber, motivo)
+    with st.expander("✍️ Asientos libres (cualquier otro ajuste)", expanded=True):
+        sub = st.file_uploader("Subir asientos (CSV o Excel con cuenta, detalle, debe, haber, motivo)",
+                               type=["csv", "xlsx", "xls"], key="brt_asientos_up")
+        base = pd.DataFrame(columns=BA.COLS_ASIENTO)
+        if sub is not None:
+            try:
+                base = BM.normalizar_asientos(BA.leer_tabla(sub))
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"No se pudo leer: {exc}")
+        libres = st.data_editor(
+            base, num_rows="dynamic", key=f"brt_libres_{sub.name if sub else ''}", hide_index=True,
+            use_container_width=True,
+            column_config={"cuenta": st.column_config.NumberColumn("Cuenta", format="%d"),
+                           "debe": st.column_config.NumberColumn("Debe", format="%.2f"),
+                           "haber": st.column_config.NumberColumn("Haber", format="%.2f")})
+        libres = BM.normalizar_asientos(libres)
+        ok_l, dif_l = BA.balanceado(libres)
+        if not ok_l:
+            st.error(f"Los asientos libres no balancean (diferencia {_brt_fmt(dif_l)}). Corregilos para seguir.")
+            return None
+        asientos.append(libres)
+        mapeo, agregadas = BM.mapeo_con_cuentas_de_asientos(mapeo, libres)
+        if not agregadas.empty:
+            st.warning("Estas cuentas de los asientos no están en el plan de JWin; se les propuso rubro. "
+                       "Si no es correcto, agregalas en el mapeo (paso 3, 'Ver todo el mapeo').")
+            st.dataframe(agregadas[["desde", "detalle", "rubro", "funcion"]], hide_index=True, use_container_width=True)
+        ctx["mapeo"] = mapeo
+
+    # --- honorarios de directores
+    with st.expander("👔 Honorarios de directores / gerentes"):
+        hon = st.number_input("Importe de honorarios", min_value=0.0, step=1000.0, format="%.2f", key="brt_hon")
+        hon_gasto = st.checkbox("Registrarlos como gasto del ejercicio (genera asiento)", value=False,
+                                key="brt_hon_gasto",
+                                help="Si no se registran, igual se restan de la base del impuesto a las ganancias.")
+        if hon > 0 and hon_gasto:
+            c1, c2 = st.columns(2)
+            with c1:
+                cg = _brt_selector_cuenta("Cuenta de gasto", imput, "brt_hon_cg", r"honorar", "5")
+            with c2:
+                cp = _brt_selector_cuenta("Cuenta de pasivo", imput, "brt_hon_cp", r"honorar|director|socio", "2")
+            if cg and cp and _brt_mostrar_asiento(BA.asiento_honorarios(hon, cg, cp), "brt_hon_inc"):
+                asientos.append(BA.asiento_honorarios(hon, cg, cp))
+
+    # --- inventario
+    with st.expander("📦 Inventario"):
+        inv_up = st.file_uploader("Excel de stock (descripción, cantidad, precio, total)",
+                                  type=["xlsx", "xls", "csv"], key="brt_inv_up")
+        if inv_up is not None:
+            try:
+                inv = BA.leer_inventario(inv_up)
+                st.dataframe(inv, hide_index=True, use_container_width=True, height=200)
+                comp = BA.comparar_inventario(inv, pre.total_rubro("ACT_BIENES_CAMBIO"))
+                c1, c2, c3 = st.columns(3)
+                c1.metric("Inventario", _brt_fmt(comp["inventario"]))
+                c2.metric("Bienes de cambio (contab.)", _brt_fmt(comp["contabilidad"]))
+                c3.metric("Diferencia", _brt_fmt(comp["diferencia"]))
+                if abs(comp["diferencia"]) > 1:
+                    c1, c2 = st.columns(2)
+                    with c1:
+                        cbc = _brt_selector_cuenta("Cuenta de bienes de cambio", imput, "brt_inv_cbc", None, "113")
+                    with c2:
+                        cco = _brt_selector_cuenta("Contrapartida (costo de ventas)", imput, "brt_inv_cco", r"costo", "6")
+                    a = BA.asiento_inventario(comp["diferencia"], cbc, cco) if cbc and cco else None
+                    if a is not None and _brt_mostrar_asiento(a, "brt_inv_inc"):
+                        asientos.append(a)
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"No se pudo leer el inventario: {exc}")
+
+    # --- bienes de uso
+    with st.expander("🚜 Bienes de uso y amortizaciones"):
+        cierre_ant_guardado, cuadro_ant = (BDB.cuadro_bu(fila_db) if fila_db else ("", None))
+        up = st.file_uploader("Subir cuadro de amortizaciones (CSV/Excel). Si no, se usa el guardado o se propone.",
+                              type=["csv", "xlsx", "xls"], key="brt_bu_up")
+        coef_bu = 1.0
+        if up is not None:
+            try:
+                cuadro0 = BA.leer_tabla(up)
+                origen = "archivo subido"
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"No se pudo leer: {exc}")
+                cuadro0, origen = BA.proponer_cuadro(pc), "propuesta"
+        elif cuadro_ant is not None and cierre_ant_guardado != ficha["cierre"]:
+            coef_bu = st.number_input(f"Coeficiente de reexpresión del cuadro al {cierre_ant_guardado}",
+                                      value=float(ctx.get("coef", 1.0)), min_value=0.0, step=0.01, key="brt_bu_coef")
+            cuadro0, origen = BA.proponer_cuadro(pc, cuadro_ant, coef_bu), f"cuadro guardado al {cierre_ant_guardado}"
+        elif cuadro_ant is not None:
+            cuadro0, origen = cuadro_ant, "cuadro guardado de este ejercicio"
+        else:
+            cuadro0, origen = BA.proponer_cuadro(pc), "propuesta desde las cuentas (revisar)"
+        st.caption(f"Origen: {origen}. Altas = debe de la cuenta de origen en JWin. Vida útil en años (0 = no se amortiza).")
+        cuadro0 = cuadro0.reindex(columns=BA.COLS_CUADRO)
+        cuadro_ed = st.data_editor(
+            cuadro0, num_rows="dynamic", key=f"brt_bu_{origen}_{coef_bu}", hide_index=True, use_container_width=True,
+            column_config={c: st.column_config.NumberColumn(format="%.2f") for c in
+                           ["valor_origen_inicio", "altas", "bajas", "amort_acum_inicio", "amort_bajas"]}
+            | {"cuenta_origen": st.column_config.NumberColumn(format="%d"),
+               "cuenta_amort": st.column_config.NumberColumn(format="%d")})
+        cuadro = BA.cuadro_bienes_uso(cuadro_ed)
+        if not cuadro.empty:
+            st.dataframe(cuadro[["bien", "valor_origen_cierre", "amort_ejercicio", "amort_acum_cierre", "valor_residual"]],
+                         hide_index=True, use_container_width=True,
+                         column_config={c: st.column_config.NumberColumn(format="%.2f") for c in
+                                        ["valor_origen_cierre", "amort_ejercicio", "amort_acum_cierre", "valor_residual"]})
+            usar = st.checkbox("Usar este cuadro en el Anexo I", value=not origen.startswith("propuesta"),
+                               key=f"brt_bu_usar_{origen}",
+                               help="Si no se usa, el Anexo I sale solo con valores al cierre desde las cuentas.")
+            if usar:
+                extra["cuadro_bu"] = cuadro
+            ya = pre.amortizacion_resultados()
+            st.caption(f"Amortización del cuadro: {_brt_fmt(cuadro['amort_ejercicio'].sum())} · "
+                       f"ya registrada en JWin: {_brt_fmt(ya)}")
+            if st.checkbox("Generar asiento por la diferencia de amortización", value=False, key="brt_bu_asiento"):
+                cg = _brt_selector_cuenta("Cuenta de gasto amortización", imput, "brt_bu_cg", r"amortiz", "5")
+                if cg:
+                    a = BA.asiento_amortizacion(cuadro_ed, cg, ya)
+                    if _brt_mostrar_asiento(a, "brt_bu_inc"):
+                        asientos.append(a)
+            c1, c2 = st.columns(2)
+            with c1:
+                if db_ok and sid and st.button("💾 Guardar cuadro para el año que viene", key="brt_bu_guardar"):
+                    try:
+                        BDB.guardar_cuadro_bu(sid, ficha["cierre"], cuadro)
+                        st.success("Cuadro guardado.")
+                    except Exception as exc:  # noqa: BLE001
+                        st.error(f"No se pudo guardar: {exc}")
+            with c2:
+                st.download_button("⬇️ Bajar cuadro (CSV)", cuadro.to_csv(index=False).encode("utf-8"),
+                                   file_name="cuadro bienes de uso.csv", mime="text/csv", key="brt_bu_bajar")
+
+    # --- deudores y acreedores
+    with st.expander("👥 Deudores y acreedores (no compensar)"):
+        dl = st.file_uploader("Listado de saldos de clientes (Mantis / JWin)", type=["xlsx", "xls", "csv"],
+                              key="brt_deud_up")
+        if dl is not None:
+            try:
+                lst = BA.leer_saldos_clientes(dl)
+                s = BA.separar_saldos(lst)
+                c1, c2, c3 = st.columns(3)
+                c1.metric(f"Deudores ({s['n_deudores']})", _brt_fmt(s["deudores"]))
+                c2.metric(f"Acreedores ({s['n_acreedores']})", _brt_fmt(s["acreedores"]))
+                c3.metric("Neto del listado", _brt_fmt(s["neto"]))
+                c1, c2 = st.columns(2)
+                with c1:
+                    ccc = _brt_selector_cuenta("Cuenta corriente de clientes", imput, "brt_deud_cc", r"cuenta.? corriente|deudor", "1")
+                with c2:
+                    cac = _brt_selector_cuenta("Cuenta de pasivo para los acreedores", imput, "brt_deud_ac", r"acreedor", "2")
+                if ccc:
+                    st.caption(f"Saldo contable de la cuenta corriente: {_brt_fmt(float(pc.loc[pc['cuenta'] == ccc, 'final'].sum()))}")
+                if ccc and cac:
+                    a = BA.asiento_separar_acreedores(s["acreedores"], ccc, cac)
+                    if _brt_mostrar_asiento(a, "brt_deud_inc"):
+                        asientos.append(a)
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"No se pudo leer el listado: {exc}")
+
+    # --- moneda extranjera
+    with st.expander("💵 Moneda extranjera"):
+        me = BA.cuentas_moneda_extranjera(pc)
+        if me.empty:
+            st.caption("No hay cuentas con saldo que parezcan en moneda extranjera.")
+        else:
+            cot = st.number_input("Cotización BNA de cierre (tipo comprador para activos)", min_value=0.0,
+                                  step=0.01, format="%.4f", key="brt_me_cot")
+            st.caption("Buscala en bna.com.ar → Cotizaciones históricas, para la fecha de cierre.")
+            me["importe_me"] = 0.0
+            me["moneda"] = "u$s"
+            me_ed = st.data_editor(me, key="brt_me_ed", hide_index=True, use_container_width=True,
+                                   disabled=["cuenta", "detalle", "rubro", "final"],
+                                   column_config={"final": st.column_config.NumberColumn("Saldo en $", format="%.2f"),
+                                                  "importe_me": st.column_config.NumberColumn("Importe en ME (con signo)",
+                                                                                               format="%.2f")})
+            if cot > 0 and (me_ed["importe_me"].abs() > 0).any():
+                val = BA.valuar_moneda_extranjera(me_ed[me_ed["importe_me"].abs() > 0], cot)
+                extra["moneda_extranjera"] = val
+                cdc = _brt_selector_cuenta("Cuenta de diferencia de cambio", imput, "brt_me_cdc", r"cambio|tenencia", "4")
+                if cdc:
+                    a = BA.asiento_moneda_extranjera(val, cdc)
+                    if _brt_mostrar_asiento(a, "brt_me_inc"):
+                        asientos.append(a)
+
+    # --- impuesto a las ganancias (al final: usa el resultado con los demás ajustes)
+    with st.expander("🧾 Impuesto a las ganancias"):
+        previos = pd.concat([a for a in asientos if a is not None and not a.empty] or
+                            [pd.DataFrame(columns=BA.COLS_ASIENTO)], ignore_index=True)
+        b1 = BM.armar(ficha["razon_social"] or "Sociedad", ficha["cierre"], hist, ajuste, previos, mapeo)
+        ya_reg = b1.total_rubro("RES_GANANCIAS")
+        res_ai = b1.totales()["resultado"] + ya_reg
+        st.caption(f"Resultado contable antes del impuesto (con los ajustes de arriba): {_brt_fmt(res_ai)} · "
+                   f"impuesto ya registrado en JWin: {_brt_fmt(ya_reg)}")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            aji = st.number_input("Ajuste por inflación impositivo (+/−)", step=1000.0, format="%.2f", key="brt_ig_aji")
+        with c2:
+            otros = st.number_input("Otros ajustes impositivos (+/−)", step=1000.0, format="%.2f", key="brt_ig_otros")
+        with c3:
+            anticipos = st.number_input("Anticipos y retenciones", min_value=0.0, step=1000.0, format="%.2f",
+                                        key="brt_ig_ant")
+        st.markdown("**Escala** (editable — verificá los importes vigentes para el ejercicio)")
+        escala = st.data_editor(BA.ESCALA_GANANCIAS_DEFECTO, key="brt_ig_escala", num_rows="dynamic",
+                                hide_index=True, use_container_width=True,
+                                column_config={c: st.column_config.NumberColumn(format="%.2f")
+                                               for c in ["desde", "hasta", "fijo"]})
+        hon_ded = 0.0 if st.session_state.get("brt_hon_gasto") else float(st.session_state.get("brt_hon", 0.0))
+        r = BA.calcular_ganancias(res_ai, aji, hon_ded, escala, otros, anticipos)
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Base imponible", _brt_fmt(r["base_imponible"]))
+        c2.metric("Impuesto determinado", _brt_fmt(r["impuesto"]))
+        c3.metric("Saldo a pagar", _brt_fmt(r["saldo_a_pagar"]))
+        if st.checkbox("Calcular el impuesto y generar el asiento", value=False, key="brt_ig_usar"):
+            extra["impuesto"] = r
+            c1, c2 = st.columns(2)
+            with c1:
+                cg = _brt_selector_cuenta("Cuenta de gasto", imput, "brt_ig_cg", r"ganancia", "5")
+            with c2:
+                cp = _brt_selector_cuenta("Cuenta de pasivo", imput, "brt_ig_cp", r"ganancia", "2")
+            if cg and cp:
+                a = BA.asiento_ganancias(r["impuesto"], ya_reg, cg, cp)
+                if _brt_mostrar_asiento(a, "brt_ig_inc"):
+                    asientos.append(a)
+
+    todos = pd.concat([a for a in asientos if a is not None and not a.empty] or
+                      [pd.DataFrame(columns=BA.COLS_ASIENTO)], ignore_index=True)
+    ok, dif = BA.balanceado(todos)
+    if not ok:
+        st.error(f"Los asientos de ajuste no balancean (diferencia {_brt_fmt(dif)}). No se puede seguir.")
+        return None
+    st.caption(f"Asientos de ajuste a aplicar: {len(todos)} líneas, total {_brt_fmt(todos['debe'].sum() if len(todos) else 0)}.")
+    return {"asientos": todos, "mapeo": mapeo, **extra}
+
+
+def seccion_balance_rt54():
+    from src.balance_rt54 import ajustes as BA
+    from src.balance_rt54 import db as BDB
+    from src.balance_rt54 import motor as BM
+    from src.balance_rt54 import salida_excel as BX
+
+    st.title("📑 Balance RT 54")
+    st.caption("Estados contables uniformes según RT 54 (CPCE PBA, Res. CD 3944, 3986 y 4064) con ajuste por "
+               "inflación RT 6, a partir de los exports de JWin.")
+
+    db_ok, motivo = BDB.disponible()
+    if not db_ok:
+        st.info(f"{motivo} Se trabaja con archivos: bajá el mapeo y la ficha al terminar y subilos la próxima vez.")
+
+    t1, t2, t3, t4, t5, t6 = st.tabs(["1. Sociedad", "2. Archivos JWin", "3. Mapeo", "4. Ajustes de cierre",
+                                      "5. Controles", "6. Descargar"])
+    with t1:
+        ficha, sid, fila_db = _brt_paso_sociedad(BDB, db_ok)
+
+    with t2:
+        st.markdown("Exports de JWin del ejercicio (aunque digan .xls suelen ser .xlsx; se detecta solo).")
+        c1, c2 = st.columns(2)
+        with c1:
+            f_hist = st.file_uploader("Bal-Jwin (sumas y saldos histórico) *", type=["xls", "xlsx"], key="brt_hist")
+            f_hist_ant = st.file_uploader("Bal-Jwin del ejercicio anterior (opcional)", type=["xls", "xlsx"],
+                                          key="brt_hist_ant")
+        with c2:
+            f_aj = st.file_uploader("Ajxinfldelej (ajuste por inflación) *", type=["xls", "xlsx"], key="brt_aj")
+            f_aj_ant = st.file_uploader("Ajxinfldelej del ejercicio anterior (opcional)", type=["xls", "xlsx"],
+                                        key="brt_aj_ant")
+        coef = 1.0
+        if f_hist_ant is not None:
+            coef = st.number_input("Coeficiente de reexpresión del ejercicio anterior a moneda de cierre",
+                                   value=1.0, min_value=0.0, step=0.0001, format="%.4f", key="brt_coef",
+                                   help="Índice FACPCE de cierre / índice de cierre del ejercicio anterior.")
+        hist = ajuste = hist_ant = ajuste_ant = None
+        try:
+            if f_hist is not None:
+                hist = _brt_leer_jwin(f_hist.getvalue())
+            if f_aj is not None:
+                ajuste = _brt_leer_jwin(f_aj.getvalue())
+            if f_hist_ant is not None:
+                hist_ant = _brt_leer_jwin(f_hist_ant.getvalue())
+            if f_aj_ant is not None:
+                ajuste_ant = _brt_leer_jwin(f_aj_ant.getvalue())
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"No se pudo leer un archivo de JWin: {exc}")
+        if hist is not None:
+            st.success(f"Bal-Jwin: {int(hist['imputable'].sum())} cuentas imputables.")
+
+    listo = hist is not None and ajuste is not None and bool(ficha["razon_social"])
+    if not listo:
+        for t in (t3, t4, t5, t6):
+            with t:
+                st.info("Completá la razón social (paso 1) y subí Bal-Jwin y Ajxinfldelej (paso 2).")
+        return
+
+    cuentas = hist[hist["imputable"]][["cuenta", "detalle"]]
+    if hist_ant is not None:
+        ant_imp = hist_ant[hist_ant["imputable"]][["cuenta", "detalle"]]
+        cuentas = pd.concat([cuentas, ant_imp[~ant_imp["cuenta"].isin(cuentas["cuenta"])]]).sort_values("cuenta")
+    saldos = BM.combinar(hist, ajuste)
+
+    with t3:
+        mapeo = _brt_paso_mapeo(BM, BDB, db_ok, sid, cuentas, saldos)
+
+    ctx = {"cuentas": cuentas, "hist": hist, "ajuste": ajuste, "mapeo": mapeo, "ficha": ficha, "coef": coef}
+    with t4:
+        st.caption("Cargá solo lo que no esté registrado en JWin. Todo es opcional.")
+        aj = _brt_paso_ajustes(BM, BA, BDB, db_ok, sid, fila_db, ctx)
+
+    if aj is None:
+        for t in (t5, t6):
+            with t:
+                st.error("Hay asientos que no balancean (paso 4). Corregilos para seguir.")
+        return
+
+    b = BM.armar(ficha["razon_social"], ficha["cierre"], hist, ajuste, aj["asientos"], aj["mapeo"],
+                 hist_ant=hist_ant, ajuste_ant=ajuste_ant, coef_reexpresion=coef,
+                 cierre_anterior=ficha["cierre_anterior"], ficha=ficha, cuadro_bu=aj["cuadro_bu"],
+                 moneda_extranjera=aj["moneda_extranjera"], impuesto=aj["impuesto"])
+
+    with t5:
+        tot = b.totales()
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Activo", _brt_fmt(tot["activo"]))
+        c2.metric("Pasivo", _brt_fmt(tot["pasivo"]))
+        c3.metric("PN antes del resultado", _brt_fmt(tot["pn"]))
+        c4.metric("Resultado del ejercicio", _brt_fmt(tot["resultado"]))
+        st.markdown("**Controles que bloquean la descarga**")
+        for c in b.controles:
+            if c["bloqueante"]:
+                (st.success if c["ok"] else st.error)(f"{'✅' if c['ok'] else '❌'} {c['control']}"
+                                                      + (f" — {c['detalle']}" if c["detalle"] else ""))
+        st.markdown("**Avisos**")
+        for c in b.controles:
+            if not c["bloqueante"]:
+                (st.success if c["ok"] else st.warning)(f"{'✅' if c['ok'] else '⚠️'} {c['control']}"
+                                                        + (f" — {c['detalle']}" if c["detalle"] else ""))
+        if hist_ant is None:
+            st.caption("Sin ejercicio anterior no hay comparativo, control de PN al inicio ni flujo de efectivo.")
+        with st.expander("Estado de situación patrimonial y de resultados (resumen)"):
+            st.dataframe(b.esp().query("abs(importe) > 1")[["grupo", "rubro", "importe"]], hide_index=True,
+                         use_container_width=True,
+                         column_config={"importe": st.column_config.NumberColumn(format="%.2f")})
+            st.dataframe(b.er()[["rubro", "importe"]], hide_index=True, use_container_width=True,
+                         column_config={"importe": st.column_config.NumberColumn(format="%.2f")})
+        with st.expander("Hoja de trabajo (cuenta por cuenta)"):
+            st.dataframe(b.cuentas[["cuenta", "detalle", "historico", "ajuste_rt6", "asientos", "final", "rubro",
+                                    "funcion"]], hide_index=True, use_container_width=True)
+
+    with t6:
+        if not BM.descarga_habilitada(b.controles):
+            st.error("Hay controles bloqueantes en rojo (paso 5). Corregilos para habilitar la descarga.")
+            return
+        c1, c2 = st.columns(2)
+        with c1:
+            st.download_button("⬇️ Excel para presentar", BX.exportar_excel(b), file_name=BM.nombre_archivo(b),
+                               type="primary", use_container_width=True, key="brt_dl_balance",
+                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        with c2:
+            st.download_button("⬇️ Papeles de trabajo (uso interno)", BX.exportar_papeles_trabajo(b),
+                               file_name=BM.nombre_archivo(b, "PAPELES DE TRABAJO"), use_container_width=True,
+                               key="brt_dl_papeles",
+                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        st.caption("El Excel para presentar no incluye los controles. Revisá los textos marcados '(completar)'.")
+
+
+# --------------------------------------------------------------------------- #
 # Programa: menú de herramientas
 # --------------------------------------------------------------------------- #
 
@@ -3528,6 +4113,9 @@ _GRUPOS = [
         ("afip_ventas",  "📤  AFIP Ventas → JWIN (rubro)",          lambda: seccion_afip_ventas()),
         ("ventas",       "🧾  Ventas por actividad (Tango)",        lambda: seccion_ventas()),
         ("rango",        "📦  Rango — Compras (Paradigma)",         lambda: seccion_rango()),
+    ]),
+    ("📑 Estados contables", [
+        ("balance_rt54", "📑  Balance RT 54",                      lambda: seccion_balance_rt54()),
     ]),
     ("🧮 Otros", [
         ("comparador",   "🧮  Comparador (Contab vs Caja sucesión)", lambda: seccion_comparador()),
