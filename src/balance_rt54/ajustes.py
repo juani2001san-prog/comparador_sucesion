@@ -168,7 +168,7 @@ def asiento_inventario(diferencia: float, cuenta_bienes_cambio: int, cuenta_cost
 
 # ---------------------------------------------------------------- bienes de uso
 COLS_CUADRO = ["bien", "cuenta_origen", "cuenta_amort", "valor_origen_inicio", "altas", "bajas",
-               "amort_acum_inicio", "amort_bajas", "vida_util_anios"]
+               "amort_acum_inicio", "amort_bajas", "vida_util_anios", "amort_ejercicio_manual"]
 
 VIDA_UTIL = [("terreno", 0), ("inmueble|edific|galpon|mejora|construcc", 50), ("rodado|camion|vehicul|camioneta", 5),
              ("tractor|maquinari|herramient|equipo|instalac|silo", 10), ("mueble|util", 10),
@@ -189,16 +189,19 @@ def cuadro_bienes_uso(cuadro: pd.DataFrame) -> pd.DataFrame:
     c = cuadro.copy()
     for col in COLS_CUADRO:
         if col not in c.columns:
-            c[col] = "" if col == "bien" else 0
+            c[col] = "" if col == "bien" else (None if col == "amort_ejercicio_manual" else 0)
     c = c[c["bien"].astype(str).str.strip().ne("") & c["bien"].notna()].copy()
     for col in ["valor_origen_inicio", "altas", "bajas", "amort_acum_inicio", "amort_bajas", "vida_util_anios"]:
         c[col] = pd.to_numeric(c[col], errors="coerce").fillna(0.0)
     for col in ["cuenta_origen", "cuenta_amort"]:
         c[col] = pd.to_numeric(c[col], errors="coerce").fillna(0).astype("int64")
+    c["amort_ejercicio_manual"] = pd.to_numeric(c["amort_ejercicio_manual"], errors="coerce")
     c["valor_origen_cierre"] = c["valor_origen_inicio"] + c["altas"] - c["bajas"]
     amortizable = (c["valor_origen_cierre"] - (c["amort_acum_inicio"] - c["amort_bajas"])).clip(lower=0)
     anual = (c["valor_origen_cierre"] / c["vida_util_anios"].where(c["vida_util_anios"] > 0)).fillna(0.0)
-    c["amort_ejercicio"] = pd.concat([anual, amortizable], axis=1).min(axis=1).round(2)
+    calculada = pd.concat([anual, amortizable], axis=1).min(axis=1).round(2)
+    # si la amortización vino de la planilla del estudio (o se escribió a mano), manda esa
+    c["amort_ejercicio"] = c["amort_ejercicio_manual"].fillna(calculada).round(2)
     c["amort_acum_cierre"] = c["amort_acum_inicio"] - c["amort_bajas"] + c["amort_ejercicio"]
     c["valor_residual"] = c["valor_origen_cierre"] - c["amort_acum_cierre"]
     return c.reset_index(drop=True)
