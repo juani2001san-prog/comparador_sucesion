@@ -3796,15 +3796,29 @@ def _brt_paso_ajustes(BM, BA, BDB, db_ok, sid, fila_db, ctx):
     # --- bienes de uso
     with st.expander("🚜 Bienes de uso y amortizaciones"):
         cierre_ant_guardado, cuadro_ant = (BDB.cuadro_bu(fila_db) if fila_db else ("", None))
-        up = st.file_uploader("Subir cuadro de amortizaciones (CSV/Excel). Si no, se usa el guardado o se propone.",
+        up = st.file_uploader("Subir el cuadro de amortizaciones del estudio (la planilla de Excel tal como la "
+                              "tenés, o un CSV bajado de acá). Si no, se usa el guardado o se propone.",
                               type=["csv", "xlsx", "xls"], key="brt_bu_up")
         coef_bu = 1.0
         if up is not None:
+            from src.balance_rt54 import cuadro_amortizaciones as BCA
             try:
-                cuadro0 = BA.leer_tabla(up)
-                origen = "archivo subido"
+                if up.name.lower().endswith(".csv"):
+                    cuadro0, origen = BA.leer_tabla(up), "archivo subido"
+                else:
+                    hojas = BCA.hojas_candidatas(up.getvalue())
+                    hoja = st.selectbox("Hoja del cuadro", hojas, key="brt_bu_hoja") if len(hojas) > 1 else None
+                    cuadro0, info = BCA.leer_cuadro_amortizaciones(up.getvalue(), hoja)
+                    origen = f"planilla '{info['hoja']}'"
+                    st.success(f"Se leyó la hoja **{info['hoja']}**: {len(cuadro0)} bienes"
+                               + (", con valores ajustados por RT 6." if info["rt6"] else
+                                  ". No tiene columnas de RT 6: se toman los valores tal cual."))
+                    st.markdown("**Vida útil de cada bien** (corregila en la tabla de abajo si no es la real; "
+                                "se usa desde el año que viene — este año va la amortización de tu planilla)")
+                    st.dataframe(info["vidas"], hide_index=True, use_container_width=True,
+                                 column_config={"bien": "Bien", "vida_util_anios": "Años", "como": "De dónde sale"})
             except Exception as exc:  # noqa: BLE001
-                st.error(f"No se pudo leer: {exc}")
+                st.error(f"No se pudo leer el cuadro: {exc}")
                 cuadro0, origen = BA.proponer_cuadro(pc), "propuesta"
         elif cuadro_ant is not None and cierre_ant_guardado != ficha["cierre"]:
             coef_bu = st.number_input(f"Coeficiente de reexpresión del cuadro al {cierre_ant_guardado}",
@@ -3814,16 +3828,33 @@ def _brt_paso_ajustes(BM, BA, BDB, db_ok, sid, fila_db, ctx):
             cuadro0, origen = cuadro_ant, "cuadro guardado de este ejercicio"
         else:
             cuadro0, origen = BA.proponer_cuadro(pc), "propuesta desde las cuentas (revisar)"
-        st.caption(f"Origen: {origen}. Altas = debe de la cuenta de origen en JWin. Vida útil en años (0 = no se amortiza).")
+        st.caption(f"Origen: {origen}. Una fila por bien (o grupo de bienes con la misma vida útil). "
+                   "Vida útil en años (0 = no se amortiza, ej. terrenos). Si la amortización del ejercicio "
+                   "queda vacía, se calcula con la vida útil.")
         cuadro0 = cuadro0.reindex(columns=BA.COLS_CUADRO)
         cuadro_ed = st.data_editor(
             cuadro0, num_rows="dynamic", key=f"brt_bu_{origen}_{coef_bu}", hide_index=True, use_container_width=True,
-            column_config={c: st.column_config.NumberColumn(format="%.2f") for c in
-                           ["valor_origen_inicio", "altas", "bajas", "amort_acum_inicio", "amort_bajas"]}
-            | {"cuenta_origen": st.column_config.NumberColumn(format="%d"),
-               "cuenta_amort": st.column_config.NumberColumn(format="%d")})
+            column_config={
+                "bien": "Bien",
+                "cuenta_origen": st.column_config.NumberColumn("Cuenta origen", format="%d"),
+                "cuenta_amort": st.column_config.NumberColumn("Cuenta amort.", format="%d"),
+                "valor_origen_inicio": st.column_config.NumberColumn("Valor al inicio", format="%.2f"),
+                "altas": st.column_config.NumberColumn("Altas", format="%.2f"),
+                "bajas": st.column_config.NumberColumn("Bajas", format="%.2f"),
+                "amort_acum_inicio": st.column_config.NumberColumn("Amort. acumulada al inicio", format="%.2f"),
+                "amort_bajas": st.column_config.NumberColumn("Amort. de las bajas", format="%.2f"),
+                "vida_util_anios": st.column_config.NumberColumn("Vida útil (años)", format="%d"),
+                "amort_ejercicio_manual": st.column_config.NumberColumn("Amort. del ejercicio (planilla o a mano)",
+                                                                        format="%.2f"),
+            })
         cuadro = BA.cuadro_bienes_uso(cuadro_ed)
         if not cuadro.empty:
+            from src.balance_rt54 import cuadro_amortizaciones as BCA
+            k = BCA.controlar_contra_jwin(cuadro, pc)
+            (st.success if k["ok"] else st.warning)(
+                ("✅ El cuadro coincide con JWin" if k["ok"] else "⚠️ El cuadro no coincide con JWin")
+                + f" — valor de origen: cuadro {_brt_fmt(k['origen_cuadro'])} / JWin {_brt_fmt(k['origen_jwin'])}"
+                + f" · amort. acumulada: cuadro {_brt_fmt(k['amort_cuadro'])} / JWin {_brt_fmt(k['amort_jwin'])}")
             st.dataframe(cuadro[["bien", "valor_origen_cierre", "amort_ejercicio", "amort_acum_cierre", "valor_residual"]],
                          hide_index=True, use_container_width=True,
                          column_config={c: st.column_config.NumberColumn(format="%.2f") for c in

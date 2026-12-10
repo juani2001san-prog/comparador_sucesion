@@ -230,3 +230,101 @@ def test_primera_vez_con_mapeo_sugerido(oregui):
     assert t["activo"] == pytest.approx(3_680_106_466.51, abs=0.01)
     assert t["resultado"] == pytest.approx(224_429_274.92, abs=0.01)
     assert M.descarga_habilitada(b.controles)
+
+
+# ---------------------------------------------------------------- cuadro de amortizaciones del estudio
+from src.balance_rt54 import cuadro_amortizaciones as CA  # noqa: E402
+
+
+def _planilla_cuadro(con_rt6=True, vida=False) -> bytes:
+    """Planilla inventada con el formato del estudio (grupos combinados arriba de los títulos)."""
+    from openpyxl import Workbook
+    wb = Workbook()
+    wb.active.title = "Resumen"
+    ws = wb.create_sheet("CUADRO AMORTIZACION")
+    ws["C8"] = "  V A L O R   D E   O R I G E N"; ws.merge_cells("C8:F8")
+    ws["G8"] = "    A M O R T I Z A C I O N E S"; ws.merge_cells("G8:J8")
+    tit = ["DETALLE", "Valor al Inicio", "Aumentos y Mejoras", "Bajas", "Valor Final del Ejercicio",
+           "Anteriores", "Bajas del Ejercicio", "del Ejercicio", "Totales", "VALOR NETO"]
+    if con_rt6:
+        ws["L8"] = "    R E S O L U C I O N  T E C N I C A Nº 6"; ws.merge_cells("L8:O8")
+        tit += ["Valor Original", "Amort del Ejercicio", "Amortización Acumulada", "VALOR NETO"]
+    if vida:
+        tit += ["Vida útil"]
+    for i, t in enumerate(tit):
+        ws.cell(9, 2 + i, t)
+    filas = [  # bien, inicio, altas, bajas, anteriores, del ejercicio, rt6 origen, rt6 ej, rt6 acum
+        ("Rodados", 1000.0, 200.0, 0, 400.0, 240.0, 3000.0, 600.0, 1800.0),
+        ("Terrenos", 500.0, 0, 0, 0, 0, 1500.0, 0, 0),
+    ]
+    for r, (n, ini, alt, baj, ant, ej, o6, e6, a6) in enumerate(filas, 12):
+        vals = [n, ini, alt, baj, ini + alt - baj, ant, 0, ej, ant + ej, ini + alt - baj - ant - ej]
+        if con_rt6:
+            vals += [o6, e6, a6, o6 - a6]
+        if vida:
+            vals += [5 if n == "Rodados" else 0]
+        for i, v in enumerate(vals):
+            ws.cell(r, 2 + i, v)
+    ws.cell(15, 2, "TOTALES")
+    ws.cell(16, 2, "Fila que no es un bien")
+    ws.cell(16, 3, 99999)
+    out = io.BytesIO(); wb.save(out)
+    return out.getvalue()
+
+
+def test_leer_cuadro_con_rt6():
+    datos = _planilla_cuadro()
+    assert CA.hojas_candidatas(datos) == ["CUADRO AMORTIZACION"]
+    cu, info = CA.leer_cuadro_amortizaciones(datos)
+    assert info["rt6"] and list(cu["bien"]) == ["Rodados", "Terrenos"]  # corta en TOTALES
+    c = AJ.cuadro_bienes_uso(cu)
+    rod = c.iloc[0]
+    # valores de cierre = columnas RT 6; inicio por diferencia
+    assert rod["valor_origen_cierre"] == 3000 and rod["amort_acum_cierre"] == 1800
+    assert rod["amort_ejercicio"] == 600 and rod["valor_origen_inicio"] == 2800
+    assert rod["vida_util_anios"] == 5          # 1200 / 240, de los valores históricos
+    assert c.iloc[1]["amort_ejercicio"] == 0    # terreno
+
+
+def test_leer_cuadro_sin_rt6_y_con_vida_util():
+    cu, info = CA.leer_cuadro_amortizaciones(_planilla_cuadro(con_rt6=False, vida=True))
+    assert not info["rt6"]
+    c = AJ.cuadro_bienes_uso(cu)
+    assert c.iloc[0]["valor_origen_cierre"] == 1200 and c.iloc[0]["amort_acum_cierre"] == 640
+    assert list(info["vidas"]["como"]) == ["de la planilla", "de la planilla"]
+    assert list(c["vida_util_anios"]) == [5, 0]
+
+
+def test_cuadro_al_anio_siguiente_usa_vida_util():
+    cu, _ = CA.leer_cuadro_amortizaciones(_planilla_cuadro())
+    cuentas = pd.DataFrame(columns=["cuenta", "detalle", "rubro", "final", "debe_hist"])
+    sig = AJ.cuadro_bienes_uso(AJ.proponer_cuadro(cuentas, AJ.cuadro_bienes_uso(cu), 1.5))
+    rod = sig.iloc[0]
+    assert rod["valor_origen_inicio"] == 4500 and rod["amort_acum_inicio"] == 2700
+    assert rod["amort_ejercicio"] == 900        # 4500 / 5 años
+    assert sig.iloc[1]["amort_ejercicio"] == 0
+
+
+def test_planilla_sin_cuadro_da_error_claro():
+    from openpyxl import Workbook
+    wb = Workbook(); wb.active["A1"] = "nada"
+    out = io.BytesIO(); wb.save(out)
+    with pytest.raises(ValueError, match="cuadro de amortizaciones"):
+        CA.leer_cuadro_amortizaciones(out.getvalue())
+
+
+@requiere_oregui
+def test_cuadro_oregui_coincide_con_jwin(oregui):
+    for nombre in ("Ajuste Balance Oregui 2026.xlsx", "Ajuste Balance Oregui 2026.xls"):
+        cu, info = CA.leer_cuadro_amortizaciones(_archivo(nombre).read_bytes())
+        assert info["hoja"] == "CUADRO AMORTIZACION" and info["rt6"]
+        k = CA.controlar_contra_jwin(AJ.cuadro_bienes_uso(cu), oregui["b"].cuentas)
+        assert k["ok"], k
+        assert k["origen_jwin"] == pytest.approx(302_767_037.49, abs=0.01)
+    b = M.armar("O", "31/08/2026", oregui["hist"], oregui["ajuste"], oregui["asientos"], oregui["mapeo"],
+                cuadro_bu=AJ.cuadro_bienes_uso(cu))
+    ctrl = {c["control"]: c for c in b.controles}
+    assert ctrl["Cuadro de amortizaciones = saldos de bienes de uso en JWin"]["ok"]
+    wb = load_workbook(io.BytesIO(SX.exportar_excel(b)))
+    ws = wb["Anexo I Bienes de uso"]
+    assert ws.cell(6, 2).value == "Valor de origen al inicio" and ws.cell(7, 1).value == "Rodados"

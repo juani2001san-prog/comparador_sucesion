@@ -415,8 +415,14 @@ def correr_controles(b: Balance, hist: pd.DataFrame, ajuste: pd.DataFrame | None
     ok("Cuentas en moneda extranjera valuadas al tipo de cambio de cierre", me.empty or valuada,
        ("Valuadas en el paso de ajustes. " if valuada else "") +
        ", ".join(f"{r.detalle} {r.final:,.2f}" for r in me.itertuples()))
-    # 8. amortización en resultados vs anexo de bienes de uso
+    # 8. amortización en resultados vs anexo de bienes de uso, y cuadro vs saldos de JWin
     if b.cuadro_bu is not None and len(b.cuadro_bu) > 0:
+        from .cuadro_amortizaciones import controlar_contra_jwin
+        k = controlar_contra_jwin(b.cuadro_bu, cu)
+        ok("Cuadro de amortizaciones = saldos de bienes de uso en JWin", k["ok"],
+           f"valor de origen: cuadro {k['origen_cuadro']:,.2f} | JWin {k['origen_jwin']:,.2f} | "
+           f"dif {k['dif_origen']:,.2f} — amort. acumulada: cuadro {k['amort_cuadro']:,.2f} | "
+           f"JWin {k['amort_jwin']:,.2f} | dif {k['dif_amort']:,.2f}")
         anexo = float(b.cuadro_bu["amort_ejercicio"].sum())
         res = b.amortizacion_resultados()
         ok("Amortización del ejercicio en resultados = anexo de bienes de uso", abs(anexo - res) < TOL,
