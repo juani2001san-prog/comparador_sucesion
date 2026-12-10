@@ -48,12 +48,25 @@ def disponible() -> tuple[bool, str]:
     """(True, "") si se puede usar Supabase; si no, (False, motivo)."""
     if not hay_conexion():
         return False, "No están configuradas las credenciales de Supabase."
+    # se prueba una sola vez por sesión: si Supabase no responde, no demorar cada clic
+    clave = "_brt_db_disponible"
+    if clave in st.session_state:
+        return st.session_state[clave]
     try:
         _cliente().table("balance_sociedades").select("id").limit(1).execute()
         _cliente().table("balance_mapeos").select("sociedad_id").limit(1).execute()
-        return True, ""
+        res = (True, "")
     except Exception as exc:  # noqa: BLE001
-        return False, f"No se pudieron leer las tablas de Supabase ({exc}). Corré sql/balance_rt54_setup.sql."
+        texto = str(exc).lower()
+        sin_conexion = any(p in texto for p in ("name or service", "getaddrinfo", "nodename", "connect",
+                                               "timed out", "timeout", "unreachable"))
+        if sin_conexion:
+            res = (False, "No se pudo conectar con Supabase (el proyecto puede estar pausado).")
+        else:
+            res = (False, "Las tablas del Balance RT 54 no existen en Supabase "
+                          "(hay que correr sql/balance_rt54_setup.sql).")
+    st.session_state[clave] = res
+    return res
 
 
 # --------------------------------------------------------------------------- #

@@ -3965,9 +3965,8 @@ def seccion_balance_rt54():
     st.caption("Estados contables uniformes según RT 54 (CPCE PBA, Res. CD 3944, 3986 y 4064) con ajuste por "
                "inflación RT 6, a partir de los exports de JWin.")
 
-    db_ok, motivo = BDB.disponible()
-    if not db_ok:
-        st.info(f"{motivo} Se trabaja con archivos: bajá el mapeo y la ficha al terminar y subilos la próxima vez.")
+    # sin Supabase (o sin las tablas) se trabaja con archivos, sin avisos
+    db_ok, _ = BDB.disponible()
 
     t1, t2, t3, t4, t5, t6 = st.tabs(["1. Sociedad", "2. Archivos JWin", "3. Mapeo", "4. Ajustes de cierre",
                                       "5. Controles", "6. Descargar"])
