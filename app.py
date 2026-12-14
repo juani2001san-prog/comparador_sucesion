@@ -4114,6 +4114,97 @@ def seccion_balance_rt54():
 
 
 # --------------------------------------------------------------------------- #
+# Sección: JP — Mis Comprobantes Emitidos → Libro IVA Ventas
+# --------------------------------------------------------------------------- #
+
+def seccion_ventas_jp():
+    from src import ventas_jp as VJ
+
+    st.title("🧾 JP — Libro IVA Ventas")
+    st.caption("Subí uno o más Excel de **Mis Comprobantes Emitidos** de ARCA (uno por mes). "
+               "Se genera el .xls para importar el libro IVA ventas en JP (hoja FISCAL_A).")
+
+    with st.expander("Tabla de comprobantes (código ARCA → Tipo Com de JP)"):
+        st.caption("Los códigos que no estén acá no se exportan y se avisan. Letra A → Sit RI; "
+                   "letra B → M si el receptor tiene CUIT, CF si no. Podés agregar filas.")
+        if "vjp_tabla" not in st.session_state:
+            st.session_state["vjp_tabla"] = VJ.TABLA_TIPOS.copy()
+        tabla = st.data_editor(
+            st.session_state["vjp_tabla"], key="vjp_tabla_ed", num_rows="dynamic", hide_index=True,
+            use_container_width=True,
+            column_config={
+                "codigo_arca": st.column_config.NumberColumn("Código ARCA", step=1, required=True),
+                "comprobante": st.column_config.TextColumn("Comprobante"),
+                "tipo_com": st.column_config.NumberColumn("Tipo Com (JP)", step=1, required=True),
+                "sigla": st.column_config.TextColumn("Sigla"),
+                "letra": st.column_config.SelectboxColumn("Letra", options=["A", "B"], required=True),
+            })
+        if st.button("Volver a la tabla original", key="vjp_reset"):
+            st.session_state["vjp_tabla"] = VJ.TABLA_TIPOS.copy()
+            st.session_state.pop("vjp_tabla_ed", None)
+            st.rerun()
+
+    ups = st.file_uploader("Excel de Mis Comprobantes Emitidos (.xlsx)", type=["xlsx"],
+                           accept_multiple_files=True, key="vjp_archivos")
+    if not ups:
+        st.info("Subí los Excel descargados de ARCA → Mis Comprobantes → Emitidos.")
+        return
+
+    r = VJ.procesar_archivos([(u.name, u.getvalue()) for u in ups], tabla)
+    for nombre, msg in r["errores"]:
+        st.error(f"**{nombre}**: {msg}")
+    for nombre in r["vacios"]:
+        st.warning(f"**{nombre}**: no tiene comprobantes A ni B para exportar.")
+
+    meses = {k: v for k, v in r["meses"].items() if isinstance(k[0], int)}
+    if not meses:
+        return
+
+    if len(meses) > 1:
+        st.download_button(f"⬇️ Bajar los {len(meses)} meses (.zip)", VJ.zip_meses(meses),
+                           file_name="Libro IVA Ventas.zip", mime="application/zip", type="primary",
+                           key="vjp_zip")
+
+    tabla_dinero = {c: st.column_config.NumberColumn(format="%.2f") for c in ["S/IVA", "IVA", "TOTAL", "Total"]}
+    for (anio, mes) in sorted(meses):
+        m = meses[(anio, mes)]
+        salida, av = m["salida"], m["avisos"]
+        nombre = VJ.nombre_archivo(anio, mes)
+        st.subheader(f"{VJ.MESES[mes - 1]} {anio}")
+        st.caption("Archivos: " + ", ".join(m["archivos"]))
+        c1, c2 = st.columns([3, 2])
+        with c1:
+            st.dataframe(VJ.resumen(salida), hide_index=True, use_container_width=True,
+                         column_config=tabla_dinero)
+        with c2:
+            st.download_button(f"⬇️ {nombre}", VJ.escribir_xls(salida, anio, mes), file_name=nombre,
+                               mime="application/vnd.ms-excel", use_container_width=True,
+                               key=f"vjp_dl_{anio}_{mes}")
+        if av["no_exportados"]:
+            st.warning("No se exportan (no están en la tabla): " + ", ".join(
+                f"{t} ({n})" for t, n in sorted(av["no_exportados"].items())))
+        if av["sin_nombre"]:
+            st.warning(f"{len(av['sin_nombre'])} comprobante(s) sin razón social: van como "
+                       "'SIN NOMBRE CUIT …'. Completalos en JP.")
+            st.dataframe(pd.DataFrame(av["sin_nombre"]), hide_index=True, use_container_width=True,
+                         column_config=tabla_dinero)
+        if av["cuit_invalido"]:
+            st.error(f"{len(av['cuit_invalido'])} comprobante(s) A con CUIT que no valida el dígito verificador:")
+            st.dataframe(pd.DataFrame(av["cuit_invalido"]), hide_index=True, use_container_width=True,
+                         column_config=tabla_dinero)
+        if av["descuadre"]:
+            st.error(f"{len(av['descuadre'])} comprobante(s) donde S/IVA + IVA no da el TOTAL "
+                     f"(diferencia mayor a {VJ.TOLERANCIA:.2f}):")
+            st.dataframe(pd.DataFrame(av["descuadre"]), hide_index=True, use_container_width=True,
+                         column_config={**tabla_dinero, "Diferencia": st.column_config.NumberColumn(format="%.2f")})
+        if av["sin_fecha"]:
+            st.error(f"{len(av['sin_fecha'])} comprobante(s) sin fecha válida (no se exportan).")
+        with st.expander(f"Ver los {len(salida)} comprobantes"):
+            st.dataframe(salida[VJ.SALIDA], hide_index=True, use_container_width=True,
+                         column_config=tabla_dinero)
+
+
+# --------------------------------------------------------------------------- #
 # Programa: menú de herramientas
 # --------------------------------------------------------------------------- #
 
@@ -4141,6 +4232,7 @@ _GRUPOS = [
         ("txtps3",       "📒  TXT → PS3 (con equivalencias)",       lambda: seccion_txt_ps3()),
         ("afip",         "📥  AFIP Compras → JWIN (rubros)",        lambda: seccion_afip()),
         ("afip_ventas",  "📤  AFIP Ventas → JWIN (rubro)",          lambda: seccion_afip_ventas()),
+        ("ventas_jp",    "🧾  JP — Libro IVA Ventas (Mis Comprobantes)", lambda: seccion_ventas_jp()),
         ("ventas",       "🧾  Ventas por actividad (Tango)",        lambda: seccion_ventas()),
         ("rango",        "📦  Rango — Compras (Paradigma)",         lambda: seccion_rango()),
     ]),

@@ -66,6 +66,7 @@ comparador_sucesion/
     ├── ps3_micro.py             # JWIN → PS3 (MICROENV)
     ├── plan_cuentas_microenv.json
     ├── ventas_tango.py          # ventas por actividad (Tango)
+    ├── ventas_jp.py             # Mis Comprobantes Emitidos (ARCA) → Libro IVA Ventas .xls para JP
     └── balance_rt54/            # Balance RT 54: motor, ajustes de cierre, Excel, Supabase
 ```
 
@@ -83,3 +84,17 @@ lado del repo, o en `BALANCE_RT54_DATOS`; si no está, se saltean):
 pip install -r requirements-dev.txt
 python -m pytest tests
 ```
+
+## JP — Libro IVA Ventas
+
+Menú **Conversiones entre sistemas → JP — Libro IVA Ventas**. Se suben uno o más Excel de
+*Mis Comprobantes Emitidos* (ARCA) y se baja un `Libro IVA Ventas MM-AAAA.xls` por mes
+(hoja `FISCAL_A`), o un .zip con todos.
+
+- Comprobantes exportados por defecto: FA→5, NCA→6, NDA→9, FB→7, NCB→8, NDB→10 (tabla editable
+  en la pantalla). Los demás (por ejemplo, Facturas C) se avisan y no se exportan.
+- S/IVA = (Neto Gravado Total + Neto No Gravado + Op. Exentas) × tipo de cambio. No se suma
+  "Neto Grav. IVA 0%" porque ya está dentro de Neto Gravado Total.
+- Avisos: sin razón social, CUIT con dígito verificador inválido (comprobantes A) y
+  S/IVA + IVA ≠ TOTAL (más de 0,05).
+- Tests: `tests/test_ventas_jp.py` (datos inventados).
