@@ -3499,6 +3499,26 @@ def seccion_tareas():
 
 
 # --------------------------------------------------------------------------- #
+# Sección: Mis tareas (página propia, se guarda en el navegador)
+# --------------------------------------------------------------------------- #
+
+def seccion_mis_tareas():
+    """Muestra src/mis_tareas.html.
+
+    Las tareas quedan en el navegador de cada uno (localStorage): no pasan por
+    el servidor ni las ven los demás. No poner datos de clientes en el HTML,
+    que va al repositorio; se cargan con "Traer una copia".
+    """
+    ruta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "src", "mis_tareas.html")
+    with open(ruta, encoding="utf-8") as f:
+        pagina = f.read()
+    if hasattr(st, "iframe"):  # Streamlit nuevo: reemplaza a components.html
+        st.iframe(pagina, height=900)
+    else:
+        components.html(pagina, height=900, scrolling=True)
+
+
+# --------------------------------------------------------------------------- #
 # Balance RT 54 (motor en src/balance_rt54/)
 # --------------------------------------------------------------------------- #
 
@@ -4217,6 +4237,9 @@ _GRUPOS = [
     #     ("clientes", "👥  Clientes",           lambda: seccion_clientes()),
     #     ("tareas",   "✅  Tareas y checklist", lambda: seccion_tareas()),
     # ]),
+    ("📌 Organización", [
+        ("mis_tareas",   "📌  Mis tareas",                          lambda: seccion_mis_tareas()),
+    ]),
     ("🏦 Bancos", [
         ("pdf",          "🏦  PDF de banco → Excel",                lambda: seccion_pdf_banco()),
         ("banco_contab", "🔄  Banco vs Contabilidad",               lambda: seccion_banco_contab()),
@@ -4283,7 +4306,7 @@ def main():
         return
 
     if "seccion" not in st.session_state:
-        st.session_state["seccion"] = _HERRAMIENTAS[0][0]
+        st.session_state["seccion"] = "pdf"
 
     with st.sidebar:
         st.markdown("### 🐣 Tareas del estudio")
