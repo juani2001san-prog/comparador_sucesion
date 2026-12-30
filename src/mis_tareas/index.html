@@ -174,6 +174,19 @@ function recibe(a){
 }
 addEventListener('message',e=>{if(e.source==parent&&e.data?.type=='streamlit:render')recibe(e.data.args||{})});
 addEventListener('storage',e=>{if(modo=='local'&&e.key==K){S=ls.get(K)||{};avisa()}});
+// Streamlit no deja desplazar el marco: el marco toma el alto de la página y se desplaza toda la ventana.
+// El diálogo y el aviso se ubican en la parte que se está viendo.
+const visto=()=>{try{const f=frameElement.getBoundingClientRect(),top=Math.max(0,64-f.top);return{top,alto:Math.max(200,Math.min(f.height,parent.innerHeight-f.top)-top)}}catch{return null}};
+function acomoda(){
+  if(!visto()){alSt('setFrameHeight',{height:900});document.documentElement.style.overflow='hidden';Object.assign(document.body.style,{height:'100vh',overflow:'hidden auto'});return}
+  let h=0;const mide=()=>{const n=Math.max(700,Math.ceil(document.body.getBoundingClientRect().height));if(n!=h){h=n;alSt('setFrameHeight',{height:n})}};
+  new ResizeObserver(mide).observe(document.body);mide();
+  const d=$('dlg'),t=$('toast'),abrir=d.showModal.bind(d);
+  const pone=()=>{const v=visto();if(!v)return;t.style.bottom='auto';t.style.top=v.top+v.alto-(t.offsetHeight||52)-18+'px';
+    d.style.margin='0 auto';d.style.bottom='auto';d.style.maxHeight=v.alto-16+'px';d.style.top=v.top+Math.max(8,(v.alto-d.offsetHeight)/2)+'px'};
+  d.showModal=()=>{pone();abrir();pone()};
+  new MutationObserver(pone).observe(t,{attributes:true,attributeFilter:['hidden'],childList:true});
+  parent.document.addEventListener('scroll',pone,true);parent.addEventListener('resize',pone)}
 const refresca=()=>{if(!document.hidden&&modo=='nube'&&clave&&ls.get(KC)==clave)enviar()};
 setInterval(refresca,30000);document.addEventListener('visibilitychange',refresca);
 window.copia={guardar(){const a=document.createElement('a'),u=URL.createObjectURL(new Blob([JSON.stringify(S)],{type:'application/json'}));a.href=u;const d=new Date();a.download='Copia de mis tareas '+d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),5000)},
@@ -183,7 +196,7 @@ addEventListener('DOMContentLoaded',()=>{
   $('llf').onsubmit=e=>{e.preventDefault();const c=$('ll-clave').value.trim();if(c.length<6)return $('ll-msg').textContent='Usá por lo menos 6 letras o números.';entra(c)};
   $('ll-nueva').onclick=()=>entra($('ll-clave').value.trim(),true);
   $('sale').onclick=()=>{if(cola().length)return pie('Esperá a que termine de guardar y probá de nuevo.');ls.del(KC);location.reload()};
-  alSt('componentReady',{apiVersion:1});alSt('setFrameHeight',{height:900})});
+  alSt('componentReady',{apiVersion:1});acomoda()});
 }
 </script>
 <script>{
@@ -293,7 +306,7 @@ $('anota').onsubmit=e=>{e.preventDefault();const x=$('rap').value.trim(),p=$('r-
   crear({titulo:x,cliente:cl,tipo:'suelta',nota:'',fecha:fe,anotada:p=='hoy'?hoy():null,creada:Date.now()}).then(()=>{if(p=='sin'||fe>hoy())aviso(p=='sin'?'Anotada en Pendientes sueltos.':'Anotada. Aparece en Hoy el '+dd(fe)+'.')},()=>{if(!$('rap').value){$('rap').value=x;$('r-cli').value=cl;$('r-para').value=p;$('r-fecha').value=fe;$('r-fecha').hidden=p!='otro'}})};
 $('ant').onclick=()=>{per=corr(per,-1);pinta()};$('sig').onclick=()=>{per=corr(per,1);pinta()};
 document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b||!T)return;const a=b.dataset.a,id=b.dataset.id;
-  if(a=='ir'){per=id;pinta();scrollTo(0,0);return}
+  if(a=='ir'){per=id;pinta();$('cab').scrollIntoView();return}
   const t=T.find(x=>x.id==id);if(!t)return;
   if(a=='ed')abrir(t);if(a=='dia')abrir(t,'f-dia');
   if(a=='mes'||a=='quien'){const k=a=='mes'?'_':b.dataset.k,p=per,on=hecho(t,k,p);marcar(p,id,{[k]:on?null:hoy()});if(!on)aviso('Hecha: '+(k=='_'?t.titulo:k),()=>marcar(p,id,{[k]:null}))}
