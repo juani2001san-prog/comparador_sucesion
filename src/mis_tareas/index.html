@@ -154,6 +154,8 @@ function pide(x,nueva){$('est').hidden=true;$('app').hidden=$('hoy').hidden=true
 function entra(c,nueva){clave=c;crear=!!nueva;$('ll-ok').disabled=$('ll-nueva').disabled=true;$('ll-msg').textContent='Buscando tu lista…';enviar()}
 function recibe(a){
   if(modo==null){modo=a.modo;
+    // lista ya pasada a la base: lo que quedó en el navegador es viejo, no mostrarlo
+    if(modo=='local'&&a.caida&&ls.get(K+'-subida')){$('est').textContent='Tus tareas están guardadas, pero ahora no puedo leerlas. Probá de nuevo en un rato.';return}
     if(modo=='local'){S=ls.get(K)||{};pie('Tus tareas se guardan solo en este navegador. Cada tanto guardá una copia.');$('cab').hidden=false;return listo()}
     $('sale').hidden=false;if(!clave)return pide();enviar();return}
   if(modo!='nube'||!clave||a.n!=envio)return; // respuesta vieja: la nueva viene en camino

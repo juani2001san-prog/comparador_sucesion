@@ -3554,9 +3554,8 @@ def seccion_mis_tareas():
         _mis_tareas_nube()
         return
     if estado == "sin_conexion":
-        st.error("No pude conectarme con la base donde están tus tareas. Probá de nuevo en un rato.")
-        return
-    if estado == "sin_tabla":
+        st.warning("No pude conectarme con la base de datos (Supabase). Puede estar en pausa.")
+    elif estado == "sin_tabla":
         st.info("**Paso 2 de 2:** la base está conectada y falta crear la tabla. En Supabase, abrí "
                 "**SQL Editor → New query**, pegá esto y tocá **Run**. Después recargá esta página.")
         ruta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sql", "mis_tareas_setup.sql")
@@ -3565,7 +3564,7 @@ def seccion_mis_tareas():
     else:
         st.info("**Paso 1 de 2:** para ver tus tareas en todas las compus falta conectar la base de "
                 "datos (Supabase) en los *Secrets* de la app. Mientras tanto se guardan en este navegador.")
-    _MIS_TAREAS(key="mis_tareas_local", default=None, modo="local")
+    _MIS_TAREAS(key="mis_tareas_local", default=None, modo="local", caida=estado == "sin_conexion")
 
 
 # --------------------------------------------------------------------------- #
