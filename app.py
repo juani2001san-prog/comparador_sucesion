@@ -3502,20 +3502,70 @@ def seccion_tareas():
 # Sección: Mis tareas (página propia, se guarda en el navegador)
 # --------------------------------------------------------------------------- #
 
-def seccion_mis_tareas():
-    """Muestra src/mis_tareas.html.
+_MIS_TAREAS = components.declare_component(
+    "mis_tareas", path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "src", "mis_tareas"))
 
-    Las tareas quedan en el navegador de cada uno (localStorage): no pasan por
-    el servidor ni las ven los demás. No poner datos de clientes en el HTML,
-    que va al repositorio; se cargan con "Traer una copia".
+
+def _mis_tareas_nube():
+    """Página conectada a la base: recibe los cambios y devuelve la lista al día."""
+    from src import mis_tareas_db as MTD
+
+    pedido = st.session_state.get("mis_tareas_nube") or {}
+    args = {"modo": "nube", "n": None}
+    clave = str(pedido.get("clave") or "")
+    if len(clave) >= MTD.LARGO_MINIMO:
+        ops = [o for o in (pedido.get("ops") or []) if isinstance(o, dict)]
+        hechas = st.session_state.setdefault("_mis_tareas_hechas", set())
+        nuevas = [o for o in ops if o.get("i") not in hechas]  # cada cambio, una sola vez
+        args["n"] = pedido.get("n")
+        try:
+            codigos = st.session_state.setdefault("_mis_tareas_codigo", {})
+            if clave not in codigos:
+                codigos[clave] = MTD.codigo_lista(clave)
+            lista = codigos[clave]
+            docs = MTD.leer(lista)
+            if docs is None and pedido.get("crear"):
+                MTD.crear(lista)
+                docs = {}
+            if docs is not None and nuevas:
+                docs = MTD.guardar(lista, nuevas)
+                hechas.update(o.get("i") for o in nuevas)
+            args["docs"] = docs
+            args["hechas"] = [o.get("i") for o in ops] if docs is not None else []
+        except Exception:  # noqa: BLE001 — la página guarda la cola y reintenta
+            args["error"] = True
+    _MIS_TAREAS(key="mis_tareas_nube", default=None, **args)
+
+
+if hasattr(st, "fragment"):  # así no se redibuja toda la app con cada tilde
+    _mis_tareas_nube = st.fragment(_mis_tareas_nube)
+
+
+def seccion_mis_tareas():
+    """Lista personal de tareas (página en src/mis_tareas/index.html).
+
+    Con Supabase configurado se ve igual en todas las computadoras; si no, queda
+    en el navegador. No poner datos de clientes en el HTML: va al repositorio.
     """
-    ruta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "src", "mis_tareas.html")
-    with open(ruta, encoding="utf-8") as f:
-        pagina = f.read()
-    if hasattr(st, "iframe"):  # Streamlit nuevo: reemplaza a components.html
-        st.iframe(pagina, height=900)
+    from src import mis_tareas_db as MTD
+
+    estado = MTD.estado()
+    if estado == "ok":
+        _mis_tareas_nube()
+        return
+    if estado == "sin_conexion":
+        st.error("No pude conectarme con la base donde están tus tareas. Probá de nuevo en un rato.")
+        return
+    if estado == "sin_tabla":
+        st.info("**Paso 2 de 2:** la base está conectada y falta crear la tabla. En Supabase, abrí "
+                "**SQL Editor → New query**, pegá esto y tocá **Run**. Después recargá esta página.")
+        ruta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sql", "mis_tareas_setup.sql")
+        with open(ruta, encoding="utf-8") as f:
+            st.code(f.read(), language="sql")
     else:
-        components.html(pagina, height=900, scrolling=True)
+        st.info("**Paso 1 de 2:** para ver tus tareas en todas las compus falta conectar la base de "
+                "datos (Supabase) en los *Secrets* de la app. Mientras tanto se guardan en este navegador.")
+    _MIS_TAREAS(key="mis_tareas_local", default=None, modo="local")
 
 
 # --------------------------------------------------------------------------- #

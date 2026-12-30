@@ -59,6 +59,7 @@ input,select,textarea{width:100%;min-height:44px;border:1px solid light-dark(#cb
 .hoy .t,.hoy .toca{border-color:light-dark(#bfd5e2,#3b505c)}
 #anota{display:flex;gap:8px;margin:14px 0 12px}
 #rap{flex:1}#r-cli{flex:0 0 210px}#r-para,#r-fecha{flex:0 0 150px}#anota .main{flex:none}#rap{font-size:18px;min-height:52px}#anota .main,#r-cli,#r-para,#r-fecha{min-height:52px}
+#llf{display:flex;gap:8px;margin:16px 0 10px;max-width:460px}#llf .main{flex:none}#llave .link{padding:0}
 .toca{border-top:1px solid var(--line);padding-top:8px;display:flex;flex-wrap:wrap;align-items:center;gap:0 6px;color:var(--soft)}.toca button{padding:0 8px}
 .cl{margin-top:20px}.cl h3{padding-bottom:4px}
 details summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600;color:var(--soft)}
@@ -93,11 +94,14 @@ label em{font-style:normal;color:var(--soft);font-weight:400}
 <select id="r-para" aria-label="Para cuándo"><option value="hoy">Para hoy</option><option value="man">Mañana</option><option value="otro">Otro día</option><option value="sin">Sin apuro</option></select>
 <input id="r-fecha" type="date" aria-label="Qué día" hidden><button class="main">Anotar</button></form>
 <div id="hoyl"></div></div></section>
-<header><div class="wrap">
+<header id="cab" hidden><div class="wrap">
 <div class="mes"><button id="ant" aria-label="Mes anterior">‹</button><h2 id="tit">Mis tareas</h2><button id="sig" aria-label="Mes siguiente">›</button></div>
 <div class="prog" id="prog"></div>
 <button class="main" id="nueva">Nueva tarea</button>
 </div></header>
+<section class="hoy" id="llave" hidden><div class="wrap"><h1>Mis tareas</h1><p>Escribí tu clave para ver tu lista. Es solo tuya y la ponés una vez en cada compu.</p>
+<form id="llf"><input id="ll-clave" type="password" aria-label="Tu clave" placeholder="Tu clave" autocomplete="current-password" maxlength="100"><button class="main" id="ll-ok">Entrar</button></form>
+<p id="ll-msg" role="status"></p><button class="link" id="ll-nueva" hidden>Crear mi lista con esta clave</button></div></section>
 <div id="est" role="status">Cargando tus tareas…</div>
 <main id="app" hidden>
 <div class="cols"><section class="left" id="mes" aria-label="Tareas del mes"></section>
@@ -105,7 +109,7 @@ label em{font-style:normal;color:var(--soft);font-weight:400}
 <div id="pend"></div></section></div>
 <section class="conf" id="conf"><div class="wrap"><h2>¿Esto lo hacés vos?</h2><p>Lo vi en carpetas o planillas, pero falta que lo confirmes. Con “Sí” pasa a tu lista.</p><div class="q" id="q"></div></div></section>
 <section class="fut"><div class="wrap"><h2>Cada tanto</h2><p>Lo trimestral y lo anual. Cuando llega el mes, aparece solo arriba.</p><div class="f" id="fut"></div></div></section>
-<footer class="wrap pie"><p>Tus tareas se guardan en este navegador. Cada tanto guardá una copia.</p><button class="link" id="cop">Guardar copia</button><button class="link" id="trae">Traer una copia</button><input type="file" id="arch" accept=".json,application/json" hidden></footer>
+<footer class="wrap pie"><p id="donde" role="status"></p><button class="link" id="cop">Guardar copia</button><button class="link" id="trae">Traer una copia</button><input type="file" id="arch" accept=".json,application/json" hidden><button class="link" id="sale" hidden>Salir de esta compu</button></footer>
 </main>
 <dialog id="dlg" aria-labelledby="dt"><form id="frm"><h2 id="dt">Nueva tarea</h2>
 <label>Qué hay que hacer<input id="f-tit" required maxlength="200" autocomplete="off"></label>
@@ -122,20 +126,63 @@ label em{font-style:normal;color:var(--soft);font-weight:400}
 </form></dialog>
 <div id="toast" role="status" hidden></div>
 <script>
-// Versión de archivo: las tareas se guardan en este navegador (localStorage), no en internet.
-{const K='mis-tareas',INICIO={};
-let S;const lee=()=>{try{S=JSON.parse(localStorage.getItem(K))}catch{S=null}S=S||structuredClone(INICIO)};lee();
-const L=[],mez=(a,x)=>{for(const k in x)a[k]=x[k]&&typeof x[k]=='object'&&!Array.isArray(x[k])?mez({...(a[k]||{})},x[k]):x[k];return a};
+// Dónde se guarda: "nube" (Supabase, por medio de Streamlit) o "local" (solo este navegador).
+// En "nube" cada cambio entra en una cola que se conserva hasta que el servidor confirma.
+{const K='mis-tareas',KC='mis-tareas-clave';
+const $=i=>document.getElementById(i),ls={get:k=>{try{return JSON.parse(localStorage.getItem(k))}catch{return null}},set:(k,v)=>localStorage.setItem(k,JSON.stringify(v)),del:k=>localStorage.removeItem(k)};
+const alSt=(type,x)=>parent.postMessage({isStreamlitMessage:true,type:'streamlit:'+type,...x},'*');
+let modo=null,S={},base=null,clave=ls.get(KC),listo,envio=0,espera=0,crear=false;const L=[];const abre=new Promise(r=>listo=r);
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+const mez=(a,x)=>{a={...a};for(const k in x)a[k]=x[k]&&typeof x[k]=='object'&&!Array.isArray(x[k])?mez(a[k]&&typeof a[k]=='object'?a[k]:{},x[k]):x[k];return a};
+const aplica=(d,ops)=>{d={...d};for(const o of ops){if(o.op=='delete')delete d[o.p];else d[o.p]=o.op=='merge'?mez(d[o.p]||{},o.d):o.d}return d};
+const obj=x=>x&&typeof x=='object'&&!Array.isArray(x),falta=(h,d)=>{const f={};for(const k in d){if(h[k]==null){if(d[k]!=null)f[k]=d[k]}else if(obj(h[k])&&obj(d[k])){const g=falta(h[k],d[k]);if(Object.keys(g).length)f[k]=g}}return f};
+const kq=()=>'mis-tareas-cola:'+clave,cola=()=>ls.get(kq())||[];
 const foto=c=>{const docs=Object.keys(S).filter(k=>k.startsWith(c+'/')).map(k=>({id:k.slice(c.length+1),data:()=>structuredClone(S[k])}));return{docs,empty:!docs.length,metadata:{fromCache:false}}};
 const avisa=()=>L.forEach(([c,f])=>f(foto(c)));
-const graba=n=>{localStorage.setItem(K,JSON.stringify(n));S=n;avisa()};
-const doc=p=>({id:p.split('/')[1],set:async d=>{lee();graba({...S,[p]:structuredClone(d)})},update:async d=>{lee();graba({...S,[p]:mez({...(S[p]||{})},d)})},delete:async()=>{lee();const n={...S};delete n[p];graba(n)}});
-const db={doc,collection:c=>({doc:()=>doc(c+'/t'+Date.now().toString(36)+Math.random().toString(36).slice(2,7)),onSnapshot:f=>{L.push([c,f]);setTimeout(()=>f(foto(c)),0)}})};
-window.claude={use:async()=>db};
-addEventListener('storage',e=>{if(e.key==K){lee();avisa()}});
-navigator.storage?.persist?.().catch(()=>{});
-window.copia={guardar(){lee();const a=document.createElement('a'),u=URL.createObjectURL(new Blob([JSON.stringify(S)],{type:'application/json'}));a.href=u;const d=new Date();a.download='Copia de mis tareas '+d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),5000)},
-traer(txt){const n=JSON.parse(txt);if(!n||typeof n!='object'||Array.isArray(n)||!Object.keys(n).length||!Object.entries(n).every(([k,v])=>/^(tareas|hechos)\/[^/]+$/.test(k)&&v&&typeof v=='object'))throw 0;lee();const antes=S;graba(n);return()=>graba(antes)}}}
+const pie=x=>$('donde').textContent=x;
+function enviar(){if(modo!='nube'||!clave)return;envio=uid();clearTimeout(espera);espera=setTimeout(()=>pie('Sin conexión. Lo nuevo quedó en esta compu y se sube solo cuando vuelva.'),20000);
+  alSt('setComponentValue',{dataType:'json',value:{clave,crear,n:envio,ops:cola()}})}
+function hacer(ops){ops=ops.map(o=>({...o,i:uid()}));
+  if(modo=='local'){const n=aplica(ls.get(K)||{},ops);ls.set(K,n);S=n}
+  else{ls.set(kq(),[...cola(),...ops]);S=aplica(base||{},cola());pie('Guardando…');enviar()}
+  avisa()}
+const doc=p=>({id:p.split('/')[1],set:async d=>hacer([{op:'set',p,d:structuredClone(d)}]),update:async d=>hacer([{op:'merge',p,d:structuredClone(d)}]),delete:async()=>hacer([{op:'delete',p}])});
+const db={doc,collection:c=>({doc:()=>doc(c+'/t'+uid()),onSnapshot:f=>{L.push([c,f]);setTimeout(()=>f(foto(c)),0)}})};
+window.claude={use:()=>abre.then(()=>db)};
+// clave personal
+function pide(x,nueva){$('est').hidden=true;$('app').hidden=$('hoy').hidden=true;$('cab').hidden=true;$('llave').hidden=false;$('ll-msg').textContent=x||'';$('ll-nueva').hidden=!nueva;$('ll-ok').disabled=$('ll-nueva').disabled=false}
+function entra(c,nueva){clave=c;crear=!!nueva;$('ll-ok').disabled=$('ll-nueva').disabled=true;$('ll-msg').textContent='Buscando tu lista…';enviar()}
+function recibe(a){
+  if(modo==null){modo=a.modo;
+    if(modo=='local'){S=ls.get(K)||{};pie('Tus tareas se guardan solo en este navegador. Cada tanto guardá una copia.');$('cab').hidden=false;return listo()}
+    $('sale').hidden=false;if(!clave)return pide();enviar();return}
+  if(modo!='nube'||!clave||a.n!=envio)return; // respuesta vieja: la nueva viene en camino
+  clearTimeout(espera);
+  if(a.error){if(base)pie('No se pudo guardar en internet. Quedó en esta compu y se vuelve a probar solo.');else if(ls.get(KC)==clave)$('est').textContent='No pude conectarme con tus tareas. Pruebo de nuevo en un minuto.';else pide('No pude conectarme. Probá de nuevo en un momento.');return}
+  if(a.docs===null){base=null;const c=clave;if(ls.get(KC)==c)ls.del(KC);clave=null;$('ll-clave').value=c;return pide('No hay ninguna lista con esa clave. Si es la primera vez, creala. Si ya tenías una, fijate de escribirla igual.',true)}
+  ls.set(KC,clave);const ya=new Set(a.hechas||[]);if(ya.size)ls.set(kq(),cola().filter(o=>!ya.has(o.i)));
+  crear=false;base=a.docs;S=aplica(base,cola());$('llave').hidden=true;$('cab').hidden=false;$('hoy').hidden=$('app').hidden=false;listo();
+  pie(cola().length?'Guardando…':'Guardado en internet. Lo ves igual en todas tus compus.');
+  // una sola vez por compu: suma lo que había quedado guardado en este navegador, sin pisar lo de la lista
+  const antes=ls.get(K);if(antes&&!ls.get(K+'-subida')){ls.set(K+'-subida',1);const ops=[];
+    for(const[p,d]of Object.entries(antes)){const h=S[p];if(!h){ops.push({op:'set',p,d});continue}
+      const f=falta(h,d);if(p.startsWith('tareas/')&&h.confirmar&&d.confirmar===false)f.confirmar=false;if(Object.keys(f).length)ops.push({op:'merge',p,d:f})}
+    if(ops.length)return hacer(ops)}
+  avisa();if(cola().length)enviar();
+}
+addEventListener('message',e=>{if(e.source==parent&&e.data?.type=='streamlit:render')recibe(e.data.args||{})});
+addEventListener('storage',e=>{if(modo=='local'&&e.key==K){S=ls.get(K)||{};avisa()}});
+const refresca=()=>{if(!document.hidden&&modo=='nube'&&clave&&ls.get(KC)==clave)enviar()};
+setInterval(refresca,30000);document.addEventListener('visibilitychange',refresca);
+window.copia={guardar(){const a=document.createElement('a'),u=URL.createObjectURL(new Blob([JSON.stringify(S)],{type:'application/json'}));a.href=u;const d=new Date();a.download='Copia de mis tareas '+d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),5000)},
+traer(txt){const n=JSON.parse(txt);if(!n||typeof n!='object'||Array.isArray(n)||!Object.keys(n).length||!Object.entries(n).every(([k,v])=>/^(tareas|hechos)\/[^/]+$/.test(k)&&v&&typeof v=='object'))throw 0;
+  const pone=(a,b)=>hacer([...Object.keys(a).filter(p=>!(p in b)).map(p=>({op:'delete',p})),...Object.entries(b).map(([p,d])=>({op:'set',p,d}))]),antes=S;pone(S,n);return()=>pone(n,antes)}};
+addEventListener('DOMContentLoaded',()=>{
+  $('llf').onsubmit=e=>{e.preventDefault();const c=$('ll-clave').value.trim();if(c.length<6)return $('ll-msg').textContent='Usá por lo menos 6 letras o números.';entra(c)};
+  $('ll-nueva').onclick=()=>entra($('ll-clave').value.trim(),true);
+  $('sale').onclick=()=>{if(cola().length)return pie('Esperá a que termine de guardar y probá de nuevo.');ls.del(KC);location.reload()};
+  alSt('componentReady',{apiVersion:1});alSt('setFrameHeight',{height:900})});
+}
 </script>
 <script>{
 const $=i=>document.getElementById(i),E=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
